@@ -33,6 +33,21 @@ def evaluate_submission(submission: dict, repository: dict, rubric: list[tuple[s
     provider_failure = ""
     if provider_url and provider_key:
         try:
+            if "generativelanguage.googleapis.com" in provider_url:
+                response = httpx.post(
+                    provider_url,
+                    headers={"Content-Type": "application/json"},
+                    params={"key": provider_key},
+                    json={
+                        "contents": [{"parts": [{"text": _gemini_prompt(submission, repository, criteria)}]}],
+                        "generationConfig": {"responseMimeType": "application/json"},
+                    },
+                    timeout=20,
+                )
+                response.raise_for_status()
+                result = _provider_result(_gemini_payload(response.json()), criteria)
+                result["model_mode"] = "configured_provider"
+                return result
             response = httpx.post(
                 provider_url,
                 headers={"Authorization": f"Bearer {provider_key}", "Content-Type": "application/json"},
@@ -77,6 +92,39 @@ def evaluate_submission(submission: dict, repository: dict, rubric: list[tuple[s
         explanation=explanation,
         model_mode="demo_fallback",
     ))
+
+
+def _gemini_payload(payload: object) -> object:
+    if not isinstance(payload, dict):
+        raise ValueError("Google AI response must be a JSON object.")
+    candidates = payload.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        raise ValueError("Google AI response contains no candidates.")
+    content = candidates[0].get("content", {}) if isinstance(candidates[0], dict) else {}
+    parts = content.get("parts", []) if isinstance(content, dict) else []
+    text = parts[0].get("text") if parts and isinstance(parts[0], dict) else None
+    if not isinstance(text, str):
+        raise ValueError("Google AI response does not contain text.")
+    return json.loads(text)
+
+
+def _gemini_prompt(submission: dict, repository: dict, rubric: list[tuple[str, float]]) -> str:
+    return json.dumps({
+        "task": "Evaluate this hackathon submission and return only valid JSON.",
+        "required_fields": {
+            "overall_score": "number from 0 to 100",
+            "criteria": [
+                {"criterion": name, "weight": weight, "score": "number from 0 to 100", "reason": "string"}
+                for name, weight in rubric
+            ],
+            "strengths": ["string"],
+            "weaknesses": ["string"],
+            "recommendation": "string",
+            "explanation": "string",
+        },
+        "submission": submission,
+        "repository": repository,
+    })
 
 
 def _provider_result(payload: object, rubric: list[tuple[str, float]]) -> dict:
