@@ -8,7 +8,7 @@ normal margins, diagrams, screenshots, tables, and the appendices supplied
 below. Page breaks may be inserted at each major chapter heading.
 
 **Project type:** College major project / software engineering MVP  
-**Report date:** 26 November 2026
+**Report date:** 27 November 2026
 **System name:** HackEval AI  
 **Repository:** Automated-Evaluation-Engine
 
@@ -1034,6 +1034,46 @@ absent. The frontend TypeScript check and Vite production build passed. The
 backend run emitted one upstream Starlette/httpx deprecation warning; no tests
 failed. The passphrase itself is intentionally excluded from this report and
 must remain in a private environment file or secret manager.
+
+### 38.1 Latest implementation and local verification (2026-11-27)
+
+The latest implementation work completed and verified the following:
+
+- Added the public landing page and separate Student, Host Admin, Judge, and
+  Super Admin sign-in entry routes, linked from the homepage.
+- Added a server-verified, rate-limited portal passphrase gate before Host
+  Admin, Judge, and Super Admin sign-in. Student sign-in remains unchanged.
+  The passphrase is configured privately and is deliberately not recorded in
+  this report.
+- Added a Super Admin return control for navigating back from another portal
+  without ending the administrator session.
+- Updated PostgreSQL-backed authentication to use current user and refresh
+  session records, current role and assignment data, and conditional refresh
+  token rotation to prevent replay.
+- Configured Docker Compose to load the private backend environment file.
+  Corrected the fifth Alembic revision identifier to
+  `005_normalize_members_eval`, within Alembic's default 32-character version
+  column limit, after the original identifier caused the local database
+  migration startup to fail.
+
+Verification on 2026-11-27:
+
+| Check | Result |
+| --- | --- |
+| Backend tests (`cd backend; python -m pytest tests`) | 25 passed, 2 cloud integration tests skipped |
+| Frontend (`cd frontend; npm run build`) | TypeScript check and Vite production build passed |
+| Docker Compose local stack | PostgreSQL, Redis, API, runner, and frontend running |
+| API health endpoint (`http://localhost:8000/health`) | HTTP 200 |
+| Frontend (`http://localhost:5173`) | HTTP 200; landing page served |
+| PostgreSQL migration version | `005_normalize_members_eval` |
+
+The two skipped tests require deployed API and frontend URLs and were not
+configured for this local run. The test run also reports one upstream
+Starlette/httpx deprecation warning; it did not cause a test failure. No
+blocking defect was reproducible in these checks. This local verification is
+not evidence of a cloud deployment or production readiness: domain data in
+most routes remains process-local, and cloud/provider integrations still need
+deployment configuration and verification.
 
 The recommended local verification is:
 
