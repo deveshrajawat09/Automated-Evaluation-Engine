@@ -83,3 +83,24 @@ def test_invalid_ai_provider_falls_back_explicitly(monkeypatch):
     result = evaluate_submission({"project_description": "Detailed submission"}, {"health_score": 85, "commits": 10})
     assert result["model_mode"] == "demo_fallback"
     assert "Configured AI provider was not used" in result["explanation"]
+
+
+def test_cross_submission_plagiarism_detection():
+    repo = {"url": "https://github.com/team-a/project", "commits": 5, "contributors": 2}
+    desc = "A revolutionary decentralized voting system built with blockchain and zero knowledge proofs."
+    
+    other_submissions = [
+        {
+            "id": "sub-2",
+            "team_name": "Team Beta",
+            "project_name": "Voting App",
+            "github_url": "https://github.com/team-a/project",  # Exact duplicate repo
+            "project_description": "A revolutionary decentralized voting system built with blockchain."
+        }
+    ]
+    fraud = create_fraud_report(repo, desc, other_submissions=other_submissions, current_submission_id="sub-1")
+    assert fraud["similarity_risk"] == 100
+    assert fraud["verdict"] == "High Risk of Duplication"
+    assert len(fraud["cross_submission_matches"]) == 1
+    assert fraud["cross_submission_matches"][0]["team_name"] == "Team Beta"
+    assert fraud["human_review_required"] is True

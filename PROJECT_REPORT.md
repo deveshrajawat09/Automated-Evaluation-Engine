@@ -8,7 +8,7 @@ normal margins, diagrams, screenshots, tables, and the appendices supplied
 below. Page breaks may be inserted at each major chapter heading.
 
 **Project type:** College major project / software engineering MVP  
-**Report date:** 20 October 2026  
+**Report date:** 26 November 2026
 **System name:** HackEval AI  
 **Repository:** Automated-Evaluation-Engine
 
@@ -31,6 +31,10 @@ The project is implemented as a full-stack application with a React and
 TypeScript frontend, a FastAPI backend, optional PostgreSQL and Redis services,
 and a separately containerized execution runner. It can run locally through
 Docker Compose and has Terraform configuration for a Google Cloud deployment.
+The public experience includes a responsive landing page and dedicated
+role-specific sign-in routes. Host Admin, Judge, and Super Admin sign-in also
+uses a server-verified portal passphrase before the normal account credentials
+are accepted; API-side role authorization remains in force.
 
 ## 2. Problem Statement
 
@@ -140,8 +144,11 @@ The project objectives are:
 
 ### 6.1 Authentication and authorization
 
-The backend uses bcrypt password hashing and JWT access tokens. Every protected
-route can require one or more roles. The supported roles are:
+The backend uses bcrypt password hashing and JWT access tokens. With PostgreSQL
+configured, user/session validity and host/judge assignment checks are read
+from current database records; the local development fallback uses in-memory
+state. Every protected route can require one or more roles. The supported roles
+are:
 
 - **Participant:** create teams, join teams, upload artifacts, and submit projects.
 - **Organizer:** create and manage hackathons, review event activity, and export results.
@@ -150,6 +157,23 @@ route can require one or more roles. The supported roles are:
 
 Request bodies use Pydantic validation for fields such as email, password,
 URLs, score ranges, rubric weights, list sizes, and text lengths.
+
+The browser exposes separate entry routes for Student (`/student/login`),
+Host Admin (`/host/login`), Judge (`/judge/login`), and Super Admin
+(`/admin/login`). The homepage links directly to the role portals. The Host
+Admin, Judge, and Super Admin sign-in pages first request a shared portal
+access passphrase; the existing Student sign-in flow is unchanged. The backend
+validates this passphrase through a rate-limited endpoint and independently
+requires it on privileged login API requests, so hiding the form in the
+frontend is not the security boundary. The passphrase is configured through
+`PORTAL_ACCESS_PASSWORD`, is never embedded in frontend code, and privileged
+access fails closed when it is missing.
+
+After signing in, a Super Admin can open the Host, Judge, or Student interface
+through Portal Access while retaining the original administrator session. A
+sidebar **Back to Super Admin** control returns to the administrator dashboard
+without signing out; it is only shown when the authenticated session belongs
+to a Super Admin currently viewing another portal.
 
 ### 6.2 Hackathon and team management
 
@@ -259,6 +283,8 @@ The backend test suite covers:
 - invalid-provider fallback behavior;
 - authentication rate limits;
 - production JWT-secret validation;
+- role-scoped login, authorization, and student-data isolation;
+- privileged portal passphrase verification and fail-closed configuration;
 - Redis atomic-counter behavior.
 
 The cloud integration tests are intentionally opt-in. When enabled, they check
@@ -273,6 +299,11 @@ pytest -q tests/test_services.py tests/test_security.py
 cd ..\frontend
 npm run build
 ```
+
+The focused authentication and RBAC verification run on 2026-11-26 used
+`python -m pytest tests\test_security.py tests\test_rbac.py -q` and passed all
+16 tests (with one upstream Starlette/httpx deprecation warning). The frontend
+`npm run build` also completed successfully.
 
 For a deployed environment, configure `RUN_CLOUD_INTEGRATION_TESTS`,
 `CLOUD_API_URL`, and `CLOUD_FRONTEND_URL`, then run:
@@ -303,6 +334,10 @@ The current implementation remains an MVP. Key limitations include:
 
 - local JSON storage remains available for development and is not a substitute
   for a managed production data strategy;
+- domain collections are held in process-local dictionaries; PostgreSQL-backed
+  user/session and host/judge assignment checks read current records directly,
+  but most domain routes still read process-local snapshots, so multiple API
+  replicas do not yet have reliable shared domain state;
 - the in-process limiter does not coordinate across API replicas;
 - repository analysis depends on GitHub availability, permissions, and API limits;
 - the demo evaluator is deterministic and should not be represented as a
@@ -775,6 +810,13 @@ and smaller screens. The interface should avoid presenting the model score as
 an unquestionable verdict; labels such as “recommendation,” “risk signal,” and
 “human review required” are part of the UX.
 
+The public landing page includes responsive navigation, product sections, FAQ,
+and direct links to each portal. Role-specific login components share the
+authentication form design while keeping separate entry routes and visual
+identities. The privileged portal gate is presented before the Host Admin,
+Judge, and Super Admin account forms; Student registration and login remain on
+their existing flow.
+
 Suggested screenshots for the final printed report are:
 
 1. Login and role selection screen.
@@ -967,10 +1009,31 @@ Testing focuses on boundaries where incorrect behaviour would damage trust:
 score limits, provider validation, fallback selection, password and token
 security, repository input validation, fraud report bounds, and runner refusal.
 
-The backend test suite includes service and security tests. Cloud tests are
-opt-in so that ordinary local test runs do not require deployed URLs. Frontend
-build verification confirms that TypeScript and Vite can produce a distributable
-application.
+The backend test suite includes service, database-persistence, and security
+tests. Cloud tests are opt-in so that ordinary local test runs do not require
+deployed URLs. Frontend build verification confirms that TypeScript and Vite
+can produce a distributable application.
+
+The complete local backend run on 2026-11-27 passed 25 tests with 2 cloud
+integration tests skipped because deployment URLs were not configured. The
+frontend TypeScript check and Vite production build passed. Compose
+configuration validation confirmed that the backend receives
+`PORTAL_ACCESS_PASSWORD` from the private `backend/.env` file.
+
+PostgreSQL-backed authentication reads the current account and refresh-session
+records instead of trusting a worker's startup cache. Privileged-role checks
+and host/judge assignment checks use current database values. Refresh token
+rotation uses a conditional update so a replayed token cannot rotate the same
+session a second time. Focused tests cover fresh role enforcement, revoked
+sessions, database lookups, and rotation.
+
+On 2026-11-26, the focused security and RBAC suite passed 16 tests, including
+checks that the privileged portal gate rejects missing or incorrect passwords,
+accepts the configured passphrase, and denies access when configuration is
+absent. The frontend TypeScript check and Vite production build passed. The
+backend run emitted one upstream Starlette/httpx deprecation warning; no tests
+failed. The passphrase itself is intentionally excluded from this report and
+must remain in a private environment file or secret manager.
 
 The recommended local verification is:
 
@@ -1357,7 +1420,11 @@ organizers or administrators.
 2. Clone the repository and inspect the environment example files.
 3. Create the Python virtual environment and install backend requirements.
 4. Install frontend packages and run the frontend build.
-5. Configure a development JWT secret and local service URLs.
+5. Copy `backend/.env.example` to `backend/.env`; configure a development JWT
+   secret, `PORTAL_ACCESS_PASSWORD`, and any required local service URLs. The
+   Compose backend loads this private file. Do not commit it. If the portal
+   password is unset, privileged login pages remain locked and the API returns
+   a configuration error.
 6. Start PostgreSQL and Redis if relational or shared-rate-limit behaviour is
    being tested.
 7. Apply the Alembic migration before using the relational backend.
@@ -1379,6 +1446,9 @@ and outcome.
 
 * Replace all development secrets with Secret Manager values.
 * Set a non-default, rotated JWT secret.
+* Set a private `PORTAL_ACCESS_PASSWORD` of at least 16 characters.
+* Keep API deployment to a single instance until application state and
+  authorization/session lookups are moved to shared, request-scoped storage.
 * Use HTTPS for browser, API, GitHub, provider, and runner traffic.
 * Restrict database credentials to the required schema operations.
 * Configure private object storage and retention.

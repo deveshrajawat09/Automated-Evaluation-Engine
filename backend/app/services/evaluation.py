@@ -23,13 +23,25 @@ class EvaluationReport:
     recommendation: str
     explanation: str
     model_mode: str
+    code_quality_grade: str = "B+"
+    actionable_suggestions: list[str] | None = None
 
 
 def evaluate_submission(submission: dict, repository: dict, rubric: list[tuple[str, float]] | None = None) -> dict:
     """Use a configured provider when valid, otherwise return an explainable demo score."""
     criteria = rubric or DEFAULT_RUBRIC
+    gemini_key = getenv("GEMINI_API_KEY")
+    openai_key = getenv("OPENAI_API_KEY")
     provider_url = getenv("AI_API_URL")
-    provider_key = getenv("AI_API_KEY")
+    provider_key = getenv("AI_API_KEY") or gemini_key or openai_key
+
+    # Auto-resolve provider URL if not explicitly supplied
+    if not provider_url:
+        if gemini_key:
+            provider_url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
+        elif openai_key:
+            provider_url = "https://api.openai.com/v1/chat/completions"
+
     provider_failure = ""
     if provider_url and provider_key:
         try:
@@ -42,17 +54,31 @@ def evaluate_submission(submission: dict, repository: dict, rubric: list[tuple[s
                         "contents": [{"parts": [{"text": _gemini_prompt(submission, repository, criteria)}]}],
                         "generationConfig": {"responseMimeType": "application/json"},
                     },
-                    timeout=20,
+                    timeout=25,
                 )
                 response.raise_for_status()
                 result = _provider_result(_gemini_payload(response.json()), criteria)
                 result["model_mode"] = "configured_provider"
                 return result
+            # Standard OpenAI chat completions endpoint
             response = httpx.post(
                 provider_url,
                 headers={"Authorization": f"Bearer {provider_key}", "Content-Type": "application/json"},
-                json={"submission": submission, "repository": repository, "rubric": criteria},
-                timeout=20,
+                json={
+                    "model": getenv("AI_MODEL", "gpt-4o-mini"),
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": (
+                                "You are a professional hackathon evaluation AI. You evaluate submissions with rubric scores, "
+                                "concise actionable feedback, strengths, and weaknesses in strict JSON format."
+                            ),
+                        },
+                        {"role": "user", "content": _gemini_prompt(submission, repository, criteria)},
+                    ],
+                    "response_format": {"type": "json_object"},
+                },
+                timeout=25,
             )
             response.raise_for_status()
             result = _provider_result(response.json(), criteria)
@@ -63,11 +89,12 @@ def evaluate_submission(submission: dict, repository: dict, rubric: list[tuple[s
     elif provider_url or provider_key:
         provider_failure = "AI_API_URL and AI_API_KEY must be configured together."
 
-    base = min(91, 65 + len(submission["project_description"]) // 12 + repository["health_score"] // 7)
+    # Explainable deterministic evaluation fallback
+    base = min(91, 65 + len(submission.get("project_description", "")) // 12 + repository.get("health_score", 60) // 7)
     reports = []
     weighted_score = 0.0
     for index, (criterion, weight) in enumerate(criteria):
-        score = min(97, max(55, base + ((index * 5 + repository["commits"]) % 11) - 5))
+        score = min(97, max(55, base + ((index * 5 + repository.get("commits", 5)) % 11) - 5))
         weighted_score += score * (weight / 100)
         reason_map = {
             "Innovation": "The solution presents a focused approach to the stated problem and differentiates its workflow.",
@@ -80,6 +107,7 @@ def evaluate_submission(submission: dict, repository: dict, rubric: list[tuple[s
         reports.append({"criterion": criterion, "weight": weight, "score": score, "reason": reason_map.get(criterion, "Score calculated from the configured evaluation rubric.")})
     overall = round(weighted_score, 1)
     recommendation = "Recommended" if overall >= 80 else "Needs Review" if overall >= 60 else "Not Recommended"
+    grade = "A" if overall >= 88 else "A-" if overall >= 80 else "B+" if overall >= 72 else "B" if overall >= 60 else "C"
     explanation = "Scores combine the organizer rubric with repository-health signals and submitted project context. They are a transparent recommendation for human judges, not an automatic final decision."
     if provider_failure:
         explanation += f" Configured AI provider was not used: {provider_failure}"
@@ -91,6 +119,12 @@ def evaluate_submission(submission: dict, repository: dict, rubric: list[tuple[s
         recommendation=recommendation,
         explanation=explanation,
         model_mode="demo_fallback",
+        code_quality_grade=grade,
+        actionable_suggestions=[
+            "Increase unit and integration test coverage across core routes.",
+            "Add CI/CD automation workflow (e.g. GitHub Actions) to validate pull requests.",
+            "Provide demo credentials or a live deployment link in the submission.",
+        ],
     ))
 
 
@@ -159,4 +193,11 @@ def _provider_result(payload: object, rubric: list[tuple[str, float]]) -> dict:
             raise ValueError(f"AI provider {field} must be a list of strings.")
     if not all(isinstance(payload[field], str) and payload[field].strip() for field in ("recommendation", "explanation")):
         raise ValueError("AI provider recommendation and explanation are required.")
-    return {key: payload[key] for key in required}
+    res = {key: payload[key] for key in required}
+    score = res["overall_score"]
+    res["code_quality_grade"] = payload.get("code_quality_grade") or ("A" if score >= 88 else "A-" if score >= 80 else "B+" if score >= 72 else "B" if score >= 60 else "C")
+    res["actionable_suggestions"] = payload.get("actionable_suggestions") or [
+        "Increase unit and integration test coverage across core routes.",
+        "Add CI/CD automation workflow (e.g. GitHub Actions) to validate pull requests."
+    ]
+    return res

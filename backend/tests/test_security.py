@@ -24,6 +24,17 @@ def test_development_allows_default_jwt_secret():
     Settings(environment="development", jwt_secret="change-me-in-production").validate()
 
 
+def test_production_requires_portal_access_password():
+    settings = Settings(
+        environment="production",
+        jwt_secret="a" * 32,
+        portal_access_password="too-short",
+    )
+
+    with pytest.raises(RuntimeError, match="PORTAL_ACCESS_PASSWORD"):
+        settings.validate()
+
+
 def test_redis_limiter_uses_atomic_counter(monkeypatch):
     from app.core import rate_limit
 

@@ -6,6 +6,7 @@ HackEval AI is an explainable, role-aware hackathon management and intelligent p
 
 - Responsive organizer workspace with Overview, Hackathons, Submissions, Leaderboard, Analytics, and Settings screens.
 - FastAPI REST service with JWT login/register, role checks, hackathon/team/submission flows, judge evaluation, audit events, live leaderboard data, and OpenAPI docs.
+- Four role-specific authentication portals with server-verified permissions, HTTP-only access/refresh cookies, session rotation, password recovery, account administration, and audit history.
 - Repository analysis, static-code-analysis, scoring, and fraud-risk service abstractions that return explainable output.
 - Safe sandbox adapter: untrusted code is **never** run by the API process. It responds only through a separately configured isolated runner.
 - Deterministic demo fallback for AI evaluation, explicitly returned as `model_mode: "demo_fallback"`. This can be swapped for an LLM service without changing the API callers.
@@ -27,6 +28,8 @@ For the complete local stack (PostgreSQL, Redis, API, sandbox runner, and
 frontend), use Docker Compose:
 
 ```powershell
+Copy-Item backend\.env.example backend\.env
+# Set PORTAL_ACCESS_PASSWORD in backend\.env before starting the stack.
 docker compose up --build
 ```
 
@@ -54,6 +57,37 @@ npm run dev
 ```
 
 Open the dashboard at `http://localhost:5173` and API docs at `http://localhost:8000/docs`.
+
+### Authentication portals
+
+The frontend provides separate entry points for each role:
+
+| Role | Portal |
+| --- | --- |
+| Super Admin | `/admin/login` |
+| Host Admin | `/host/login` |
+| Judge | `/judge/login` |
+| Student | `/student/login` |
+| Student registration | `/student/register` |
+
+Roles are enforced by the API using the authenticated account and persisted session, not a role selected in the browser. Super Admins can open the other portal interfaces using Portal Access while retaining their server-side administrator identity, and use the sidebar's **Back to Super Admin** control to return without signing out. Host Admins are restricted to their own hackathons, Judges to assigned hackathons, and Students to their own profile and submissions.
+
+Authentication uses short-lived access cookies and rotating refresh cookies; both are HTTP-only. The Super Admin, Host Admin, and Judge sign-in pages also require a shared `PORTAL_ACCESS_PASSWORD`, configured only in the backend environment (at least 16 characters for production/staging). It is checked by the API and is not a replacement for each user's account password. Configure `SMTP_HOST`, `SMTP_FROM`, and related SMTP values for password-recovery email. Production/staging requires a strong `JWT_SECRET`, PostgreSQL `DATABASE_URL`, and SMTP configuration. Configure `REDIS_URL` to share rate limits across API instances; without Redis, the limiter is process-local.
+
+**Scaling limitation:** domain collections are still cached in process-local dictionaries and persisted as changed snapshots. With PostgreSQL enabled, account/session checks and host/judge ownership checks read current records from the database, but most domain reads and writes still use the local cache. PostgreSQL persistence alone therefore does not make multiple API replicas safe. Run one API instance for this MVP until all route reads/writes use shared request-scoped storage and concurrency tests pass.
+
+For a non-demo deployment, migrate the database and create the initial Super Admin explicitly:
+
+```powershell
+cd backend
+alembic upgrade head
+$env:BOOTSTRAP_ADMIN_EMAIL = "admin@example.com"
+$env:BOOTSTRAP_ADMIN_NAME = "Platform Administrator"
+$env:BOOTSTRAP_ADMIN_PASSWORD = "use-a-unique-password-of-at-least-16-characters"
+python -m app.bootstrap_admin
+```
+
+Remove the bootstrap environment values after provisioning. Bootstrap refuses to run when an administrator already exists. Demo accounts are only loaded in development; their passwords are defined in `backend/app/store.py`.
 
 ### Demo accounts
 
@@ -113,8 +147,16 @@ uvicorn app.main:app --reload --port 8000
 ```
 
 The relational schema stores users, hackathons, teams, submissions, uploads, and
-audit logs in separate tables. The existing JSON file remains the local fallback
-when `DATABASE_URL` is not configured.
+authentication records in separate tables. The existing JSON file remains the
+local fallback when `DATABASE_URL` is not configured.
+
+**Persistence limitation:** relational saves now update only changed rows in a
+transaction, rather than deleting and reinserting every table. API handlers still
+read and mutate process-wide in-memory dictionaries, however, so newly created
+records are not immediately visible to other workers and simultaneous edits to
+the same record can conflict. Do not run multiple API workers for production
+traffic until the handlers use request-scoped database transactions and the
+deployment has been tested for concurrency and recovery.
 
 ### Google Cloud deployment
 
