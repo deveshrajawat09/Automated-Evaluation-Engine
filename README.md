@@ -41,6 +41,18 @@ Alembic migration automatically on startup. Stop the stack with:
 docker compose down
 ```
 
+### Deploying the API with Render
+
+The repository root includes a Dockerfile for the API, so a Render Docker
+service can use the repository root as its Root Directory and Docker Context,
+with `./Dockerfile` as its Dockerfile Path (the defaults). This fixes the
+“failed to read dockerfile” error caused by the API Dockerfile previously
+existing only under `backend/`. Configure the service's PostgreSQL
+`DATABASE_URL`, a random `JWT_SECRET` of at least 32 characters, and a private
+`PORTAL_ACCESS_PASSWORD` of at least 16 characters. Production mode also
+requires `SMTP_HOST` and `SMTP_FROM`. Deploy the frontend separately using
+`frontend/Dockerfile`, and set its API URL to the deployed API address.
+
 ```powershell
 # terminal 1 — API
 cd backend
